@@ -1,0 +1,66 @@
+{
+  "name": "tokentrainer",
+  "version": "0.1.0",
+  "description": "LLM token usage tracker with a desktop pet — tracks Claude Code / Codex / Gemini CLI subscription usage",
+  "main": "out/main/index.js",
+  "type": "module",
+  "author": "Weitai Chen",
+  "license": "Apache-2.0",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dist": "electron-vite build && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "chokidar": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "electron": "^43.3.0",
+    "electron-builder": "^26.15.3",
+    "electron-vite": "^5.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^7.0.0",
+    "vitest": "^4.1.10"
+  },
+  "build": {
+    "appId": "dev.jeffchen.tokentrainer",
+    "productName": "TokenTrainer",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "TokenTrainer"
+    },
+    "portable": {
+      "artifactName": "TokenTrainer-${version}-portable.exe",
+      "requestExecutionLevel": "user"
+    }
+  }
+}

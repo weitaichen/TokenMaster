@@ -1,0 +1,47 @@
+{
+  "name": "zixuan",
+  "displayName": "紫萱",
+  "gender": "female",
+  "sheet": "sprite.png",
+  "frameWidth": 16,
+  "frameHeight": 16,
+  "columns": 4,
+  "animations": {
+    "idle": {
+      "frames": [
+        0
+      ],
+      "fps": 1,
+      "loop": true
+    },
+    "walk": {
+      "frames": [
+        0,
+        4
+      ],
+      "fps": 6,
+      "loop": true
+    },
+    "cultivate": {
+      "frames": [
+        0,
+        4
+      ],
+      "fps": 12,
+      "loop": true
+    },
+    "drag": {
+      "frames": [
+        0,
+        4
+      ],
+      "fps": 12,
+      "loop": true
+    }
+  },
+  "credit": {
+    "source": "https://pixel-boy.itch.io/ninja-adventure-asset-pack",
+    "license": "CC0",
+    "author": "pixel-boy"
+  }
+}

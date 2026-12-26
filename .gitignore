@@ -1,0 +1,32 @@
+node_modules/
+out/
+release/
+dist/
+
+*.log
+.DS_Store
+Thumbs.db
+
+# Local editor state
+.vscode/
+.idea/
+
+# Usage data, settings and crash dumps. The app keeps these beside the exe;
+# a crash dump is a memory snapshot and can hold the login token.
+release-data-backup-*/
+crash-reports/
+events.jsonl
+state.json
+exit-log.txt
+running.json
+
+# Conversation history and per-machine tool settings
+.claude/
+
+# Credentials
+.env
+.env.*
+.credentials.json
+*.pem
+*.key
+*.pfx

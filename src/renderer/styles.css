@@ -1,0 +1,750 @@
+/* The window is transparent and click-through except where the pet and panel
+   are, so everything here must avoid painting a background on html/body. */
+
+:root {
+  --ink: #f2efe8;
+  --ink-dim: #a9a2b8;
+  --panel-bg: rgba(24, 20, 36, 0.92);
+  --panel-edge: #4a4062;
+  --hp: #e83b46;
+  --mp: #3c8ce8;
+  --qi: #8ce8c0;
+  /* Shared severity scale for both usage bars: <=50% ok, <=75% warn, above
+     that danger. One scale for both means the colour reads as "how much is
+     left", not "which bar am I looking at". */
+  --level-ok: #52d17a;
+  --level-warn: #f2c744;
+  --level-danger: #e8503b;
+  --font: 'Microsoft JhengHei', 'PingFang TC', 'Noto Sans TC', Consolas, monospace;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--font);
+  /* A desktop pet is never a text document — kill selection and the caret. */
+  user-select: none;
+  cursor: default;
+}
+
+#stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 6px;
+}
+
+/* ── Sprite ─────────────────────────────────────────────────────────────── */
+
+#pet {
+  display: block;
+  /* Nearest-neighbour, so upscaled pixel art stays crisp instead of blurring. */
+  image-rendering: pixelated;
+  cursor: grab;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+}
+
+#pet:active {
+  cursor: grabbing;
+}
+
+/* Held aloft: a slight tilt and swing, on top of the faster sprite animation
+   and bigger bob the renderer applies while dragging. */
+#pet.dragging {
+  animation: swing 420ms ease-in-out infinite;
+  filter: drop-shadow(0 8px 6px rgba(0, 0, 0, 0.5));
+}
+
+@keyframes swing {
+  0% {
+    transform: rotate(-7deg);
+  }
+  50% {
+    transform: rotate(7deg);
+  }
+  100% {
+    transform: rotate(-7deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #pet.dragging {
+    animation: none;
+    transform: rotate(-5deg);
+  }
+}
+
+/* ── Status panel ───────────────────────────────────────────────────────── */
+
+#panel {
+  width: 100%;
+  /* Left padding clears the close button, which hangs outside the panel box. */
+  padding: 8px 8px 8px 10px;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+#panel.hidden {
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+}
+
+.panel {
+  position: relative;
+  background: var(--panel-bg);
+  border: 2px solid var(--panel-edge);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.5);
+  padding: 7px 9px 6px;
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* Top-left, per the layout: quits the app. Sits outside the panel's own click
+   handler so it never also toggles the breakdown. */
+.close-button {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 2px solid var(--panel-edge);
+  background: #2a2438;
+  color: var(--ink-dim);
+  font-family: var(--font);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.close-button:hover {
+  background: var(--hp);
+  border-color: var(--hp);
+  color: #fff;
+}
+
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding-left: 12px;
+}
+
+.name {
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  cursor: text;
+  border-bottom: 1px dashed transparent;
+}
+
+.name:hover {
+  border-bottom-color: var(--ink-dim);
+}
+
+/* Swaps in over the label while renaming. */
+.name-input {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  background: #12101c;
+  border: 1px solid var(--qi);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0 3px;
+  outline: none;
+}
+
+#panel.renaming .name {
+  display: none;
+}
+
+#panel.renaming .name-input {
+  display: block;
+}
+
+.realm {
+  color: var(--qi);
+  font-size: 10px;
+}
+
+.realm-bar {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 4px 0 6px;
+}
+
+.realm-bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--qi);
+  transition: width 400ms ease;
+}
+
+.notice {
+  color: var(--ink-dim);
+  font-size: 10px;
+}
+
+.notice:empty {
+  display: none;
+}
+
+.notice.warn {
+  color: var(--level-warn);
+}
+
+/* Missing or never-run providers hide the gauges entirely, so an absent CLI
+   can never be mistaken for one sitting at 0%. */
+.unavailable .realm-bar {
+  display: none;
+}
+
+.stat {
+  margin-top: 6px;
+}
+
+/* Label above the bar rather than beside it — "Current Session Limit" needs
+   the full width. */
+.stat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.stat-label {
+  font-size: 9.5px;
+  letter-spacing: 0.3px;
+  color: var(--ink);
+}
+
+/* Neutral: the bar and the percentage already carry the severity colour, and a
+   permanently red "Current Session Limit" label beside a green bar would say
+   two different things at once. */
+.stat-label {
+  color: var(--ink);
+}
+
+.bar {
+  width: 100%;
+  height: 8px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  width: 0;
+  background: rgba(255, 255, 255, 0.18);
+  transition: width 320ms ease, background-color 200ms ease;
+}
+
+.bar-fill.level-ok {
+  background: var(--level-ok);
+}
+
+.bar-fill.level-warn {
+  background: var(--level-warn);
+}
+
+.bar-fill.level-danger {
+  background: var(--level-danger);
+}
+
+/* Past 100% a calibrated ceiling is being beaten rather than a real quota
+   being hit — striped, so it reads as a new record rather than a lockout. */
+.bar-fill.over {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--level-danger) 0 4px,
+    rgba(255, 255, 255, 0.85) 4px 8px
+  );
+}
+
+.bar-fill.idle {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.pct {
+  font-size: 11px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  transition: color 200ms ease;
+}
+
+.pct.level-ok {
+  color: var(--level-ok);
+}
+
+.pct.level-warn {
+  color: var(--level-warn);
+}
+
+.pct.level-danger {
+  color: var(--level-danger);
+}
+
+.stat-sub {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-dim);
+  font-size: 9px;
+  margin-top: 2px;
+}
+
+/* ── Running conversations ──────────────────────────────────────────────── */
+
+.session-block {
+  margin-top: 7px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.sessions-heading {
+  font-size: 9px;
+  color: var(--ink-dim);
+  margin-bottom: 3px;
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  padding: 2px 4px;
+  margin-bottom: 2px;
+  border: 1px solid transparent;
+}
+
+.session-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.session-text {
+  flex: 1;
+  min-width: 0;
+  /* One line each: a long title must not push the panel past the window
+     height, which clips rather than scrolls. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-side {
+  flex: 0 0 auto;
+  font-size: 9px;
+  color: var(--ink-dim);
+  /* Carries "project · elapsed", so it needs more room than a bare label. */
+  max-width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-row.running .session-dot {
+  background: var(--qi);
+  box-shadow: 0 0 4px var(--qi);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.session-row.running .session-text {
+  color: var(--ink);
+}
+
+/* Waiting on the user's answer. Listed first, and lit like it needs them. */
+.session-row.asking .session-dot {
+  background: var(--level-warn);
+  box-shadow: 0 0 4px var(--level-warn);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.session-row.asking .session-text {
+  color: var(--ink);
+}
+
+/* Turn over, background work still out: alive, but nothing to do here yet,
+   so it breathes slower than a session at work. */
+.session-row.background .session-dot {
+  background: var(--mp);
+  box-shadow: 0 0 4px var(--mp);
+  animation: pulse 2.6s ease-in-out infinite;
+}
+
+.session-row.background .session-text {
+  color: var(--ink);
+}
+
+/* Finished work is kept, not removed — outlined in red so it registers even if
+   you were looking elsewhere when it stopped. Clicking clears it. */
+.session-row.stopped {
+  border-color: var(--hp);
+  background: rgba(232, 59, 70, 0.08);
+  cursor: pointer;
+}
+
+.session-row.stopped:hover {
+  background: rgba(232, 59, 70, 0.22);
+}
+
+.session-row.stopped .session-dot {
+  background: var(--hp);
+}
+
+.session-row.stopped .session-text {
+  color: var(--ink-dim);
+}
+
+/* Only ever height-limited when an expanded list would not fit the window;
+   see fitSessions. Then it scrolls rather than pushing the panel off-screen. */
+.sessions {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--panel-edge) transparent;
+}
+
+.session-toggle {
+  font-size: 9px;
+  color: var(--ink-dim);
+  padding: 1px 4px;
+  cursor: pointer;
+}
+
+.session-toggle:hover {
+  color: var(--ink);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-row.running .session-dot,
+  .session-row.asking .session-dot,
+  .session-row.background .session-dot {
+    animation: none;
+  }
+}
+
+.panel-hint {
+  margin-top: 3px;
+  font-size: 8.5px;
+  color: var(--ink-dim);
+  opacity: 0.6;
+  text-align: right;
+}
+
+/* Providers with nothing to show hide the gauges, but the session list stays:
+   it spans every provider, not just the one on display. */
+.unavailable .stat {
+  display: none;
+}
+
+/* Hidden when the provider publishes its own quota and simply has no such
+   bucket — better than showing an estimate of a limit that does not exist.
+   Codex Pro, for instance, has a weekly limit and no session limit. */
+#panel.hide-session-bar .stat-session,
+#panel.hide-weekly-bar .stat-weekly {
+  display: none;
+}
+
+.panel-foot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 5px;
+  color: var(--ink-dim);
+  font-size: 9px;
+  opacity: 0.75;
+}
+
+/* ── Floating "+N" ──────────────────────────────────────────────────────── */
+
+/* Sits just above the sprite (20 sprite-px tall at scale 6 = 120px) so numbers
+   rise out of the character rather than through it. */
+#floaters {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 126px;
+  height: 0;
+  pointer-events: none;
+}
+
+.floater {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--qi);
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(0, 0, 0, 0.8);
+  font-variant-numeric: tabular-nums;
+  animation: rise 1800ms ease-out forwards;
+}
+
+.floater.big {
+  font-size: 15px;
+  color: #ffd76a;
+}
+
+@keyframes rise {
+  0% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--drift, 0px)), 6px) scale(0.85);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--drift, 0px)), 0) scale(1.05);
+  }
+  30% {
+    transform: translate(calc(-50% + var(--drift, 0px)), -8px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--drift, 0px)), -54px) scale(1);
+  }
+}
+
+/* Users who turn on reduced motion still get the number, just without the
+   travel. */
+@media (prefers-reduced-motion: reduce) {
+  .floater {
+    animation: fade 1200ms ease-out forwards;
+  }
+
+  @keyframes fade {
+    0% {
+      opacity: 0;
+      transform: translateX(-50%);
+    }
+    20% {
+      opacity: 1;
+      transform: translateX(-50%);
+    }
+    100% {
+      opacity: 0;
+      transform: translateX(-50%);
+    }
+  }
+}
+
+/* ── Settings form ─────────────────────────────────────────────────────────
+   Top-right, mirroring the close button. Opens over the bars rather than
+   beside them: the panel floats above the pet's head, so there is no room for
+   both, and what is being corrected is exactly what the bars are drawn from. */
+.settings-button {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 2px solid var(--panel-edge);
+  background: #2a2438;
+  color: var(--ink-dim);
+  font-family: var(--font);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.settings-button:hover {
+  background: var(--qi);
+  border-color: var(--qi);
+  color: #12101c;
+}
+
+.settings-form {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Everything the form replaces. Kept as one list so a new panel section cannot
+   be forgotten here and end up showing through the form. */
+#panel.configuring .panel-head,
+#panel.configuring .realm-bar,
+#panel.configuring .notice,
+#panel.configuring .stat,
+#panel.configuring .session-block,
+#panel.configuring .panel-foot,
+#panel.configuring .panel-hint {
+  display: none;
+}
+
+#panel.configuring .settings-form {
+  display: flex;
+}
+
+.settings-title {
+  color: var(--qi);
+  font-size: 12px;
+  font-weight: 700;
+  padding-bottom: 2px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.field-label {
+  color: var(--ink-dim);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.field-pct {
+  color: var(--ink-dim);
+  font-size: 10px;
+}
+
+.settings-form input,
+.settings-form select {
+  background: #12101c;
+  border: 1px solid var(--panel-edge);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 11px;
+  padding: 1px 3px;
+  outline: none;
+}
+
+.settings-form input:focus,
+.settings-form select:focus {
+  border-color: var(--qi);
+}
+
+.settings-form input[type='number'] {
+  width: 44px;
+  text-align: right;
+}
+
+/* Wide enough for a 12-hour locale: zh-TW renders the native time control as
+   "下午 06:30", which is far longer than the "18:30" a 24-hour locale shows.
+   At the old 78px the minutes were clipped off entirely. */
+.settings-form input[type='time'] {
+  width: 116px;
+}
+
+.settings-form select {
+  width: 116px;
+}
+
+.settings-hint {
+  color: var(--ink-dim);
+  font-size: 9px;
+  line-height: 1.4;
+  padding-top: 2px;
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 3px;
+}
+
+.settings-actions button {
+  border: 1px solid var(--panel-edge);
+  background: #2a2438;
+  color: var(--ink-dim);
+  font-family: var(--font);
+  font-size: 10px;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+
+.settings-actions .settings-save {
+  border-color: var(--qi);
+  color: var(--qi);
+}
+
+.settings-actions button:hover {
+  background: var(--qi);
+  border-color: var(--qi);
+  color: #12101c;
+}
+
+/* ── Fetch-from-provider ───────────────────────────────────────────────────
+   The one control in this app that reaches the network, so it is set apart
+   from the fields it fills rather than sitting among them. */
+.settings-fetch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  margin-top: 2px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.settings-fetch-button {
+  border: 1px solid var(--mp);
+  background: #12101c;
+  color: var(--mp);
+  font-family: var(--font);
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.settings-fetch-button:hover:not(:disabled) {
+  background: var(--mp);
+  color: #12101c;
+}
+
+.settings-fetch-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.settings-fetch-note {
+  color: var(--ink-dim);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.settings-fetch-note.ok {
+  color: var(--qi);
+}
+
+.settings-fetch-note.warn {
+  color: var(--level-warn);
+}

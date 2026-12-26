@@ -1,0 +1,54 @@
+{
+  "name": "douli-nvxia",
+  "displayName": "斗笠女俠",
+  "gender": "female",
+  "sheet": "sprite.png",
+  "frameWidth": 16,
+  "frameHeight": 16,
+  "columns": 4,
+  "animations": {
+    "idle": {
+      "frames": [
+        0,
+        8
+      ],
+      "fps": 1.5,
+      "loop": true
+    },
+    "walk": {
+      "frames": [
+        0,
+        4,
+        8,
+        12
+      ],
+      "fps": 8,
+      "loop": true
+    },
+    "cultivate": {
+      "frames": [
+        16,
+        20,
+        16,
+        24
+      ],
+      "fps": 8,
+      "loop": true
+    },
+    "drag": {
+      "frames": [
+        0,
+        4,
+        8,
+        12
+      ],
+      "fps": 12,
+      "loop": true
+    }
+  },
+  "credit": {
+    "source": "https://pixel-boy.itch.io/ninja-adventure-asset-pack",
+    "license": "CC0",
+    "author": "pixel-boy"
+  }
+}
