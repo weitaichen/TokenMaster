@@ -729,6 +729,130 @@ describe('ClaudeSource', () => {
     }
   }, 20_000)
 
+  describe('services left running', () => {
+    const outputOf = (id: string) => `C:\\Temp\\claude\\tasks\\${id}.output`
+    const command = (id: string, ts: number) => {
+      const content = `Command running in background with ID: ${id}. Output is being written to: ${outputOf(id)}. You will be notified when it completes.`
+      return (
+        toolResultRecord(
+          `toolu_${id}`,
+          { stdout: '', stderr: '', backgroundTaskId: id },
+          {
+            timestamp: new Date(ts).toISOString(),
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${id}`, content }] },
+          },
+        ) + '\n'
+      )
+    }
+    const ending = (stop: string) =>
+      assistantRecord({ sessionId: 's', requestId: `r_${seq++}`, timestamp: new Date().toISOString(), message: usageMessage(stop) }) + '\n'
+    type Commands = ReadonlyMap<string, readonly string[]>
+    const watched = (runningServices: (commands: Commands) => Promise<Map<string, boolean>>) =>
+      new ClaudeSource({ configDir: dir, debounceMs: 10, reconcileIntervalMs: 200, serviceCheckIntervalMs: 20, runningServices })
+    const status = (src: ClaudeSource) => sessionStatus(src.listSessions()[0]!, Date.now())
+
+    it('are not waited on, only work that will report back', async () => {
+      // The reported case (2026-12-30): the turn started three services for the
+      // user and ended; they never report, and the row stayed blue.
+      const file = await seedSession('proj-a', 's1.jsonl', [])
+      const service = Date.now() - 60_000
+      const work = service + 5_000
+      const asked: Commands[] = []
+      const src = watched(async (commands) => {
+        asked.push(new Map(commands))
+        return new Map([[outputOf('web'), true], [outputOf('tests'), false]])
+      })
+      const watcher = await src.watch(() => {})
+      try {
+        // Mid-turn it reads as working whatever is out, so nothing is asked.
+        await appendFile(file, command('web', service) + ending('tool_use'), 'utf8')
+        await waitFor(() => src.listSessions()[0]?.turnState === 'working', 5000)
+        await new Promise((r) => setTimeout(r, 200))
+        expect(asked).toEqual([])
+
+        await appendFile(file, ending('end_turn'), 'utf8')
+        await waitFor(() => status(src) === 'finished', 5000)
+        expect(asked[0]).toEqual(new Map([['s', [outputOf('web')]]]))
+
+        // A test run beside it is still waited on, and only that.
+        await appendFile(file, command('tests', work) + ending('end_turn'), 'utf8')
+        await waitFor(() => status(src) === 'background', 5000)
+        await new Promise((r) => setTimeout(r, 200))
+        expect(pendingBackground(src.listSessions()[0]!, Date.now())).toBe(1)
+        await appendFile(
+          file,
+          JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date().toISOString(), sessionId: 's', content: notification('toolu_tests', 'tests') }) + '\n',
+          'utf8',
+        )
+        await waitFor(() => status(src) === 'finished', 5000)
+      } finally {
+        await watcher.close()
+      }
+    }, 20_000)
+
+    it('stay services through a blip, a failed look and their Claude Code closing', async () => {
+      // Turning blue again would also bring back a row the user had cleared.
+      const file = await seedSession('proj-a', 's1.jsonl', [])
+      const launched = Date.now()
+      const saying = (service: boolean) => new Map([[outputOf('web'), service]])
+      const answers: Array<() => Map<string, boolean>> = []
+      let otherwise = () => saying(true)
+      let looks = 0
+      const src = watched(async () => {
+        looks++
+        return (answers.shift() ?? otherwise)()
+      })
+      const watcher = await src.watch(() => {})
+      const seen = new Set<string>()
+      const sampler = setInterval(() => {
+        if (seen.size > 0 || (src.listSessions()[0] && status(src) === 'finished')) seen.add(status(src))
+      }, 5)
+      try {
+        await appendFile(file, command('web', launched) + ending('end_turn'), 'utf8')
+        await waitFor(() => seen.has('finished'), 5000)
+
+        answers.push(
+          () => saying(false),
+          () => saying(true),
+          () => {
+            throw new Error('no answer')
+          },
+          () => new Map(),
+          () => saying(false),
+        )
+        await waitFor(() => answers.length === 0, 8000)
+        await new Promise((r) => setTimeout(r, 200))
+        expect([...seen]).toEqual(['finished'])
+
+        // Nor does one doubt stand once nothing can be seen any more: it would
+        // be asked about in a hurry for the rest of the day.
+        answers.push(() => saying(false))
+        otherwise = () => new Map()
+        await waitFor(() => answers.length === 0, 8000)
+        await new Promise((r) => setTimeout(r, 200))
+        otherwise = () => saying(false)
+        answers.push(() => saying(false), () => saying(true))
+        await waitFor(() => answers.length === 0, 8000)
+        expect([...seen]).toEqual(['finished'])
+
+        // Twice running is no blip.
+        otherwise = () => saying(false)
+        await waitFor(() => status(src) === 'background', 8000)
+
+        // And failing costs no more than answering.
+        otherwise = () => {
+          throw new Error('no answer')
+        }
+        looks = 0
+        await new Promise((r) => setTimeout(r, 1_000))
+        expect(looks).toBeLessThan(15)
+      } finally {
+        clearInterval(sampler)
+        await watcher.close()
+      }
+    }, 30_000)
+  })
+
   describe('a turn that ended by asking in plain words', () => {
     // No box and no question tool; only the desktop app's own summary of the
     // message says the user has something to do.

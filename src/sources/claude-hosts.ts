@@ -24,15 +24,40 @@ export async function openSessions(
   sessionIds: ReadonlySet<string>,
   startTimes: ProcessStartTimes = processStartTimes,
 ): Promise<Map<string, number[]>> {
+  const hosts = await sessionHosts(configDir, sessionIds)
+  if (hosts.size === 0) return new Map()
+
+  const started = await startTimes([...hosts.keys()])
+  const open = new Map<string, number[]>()
+  for (const [pid, host] of hosts) {
+    if (started.get(pid) !== host.procStart) continue
+    open.set(host.sessionId, [...(open.get(host.sessionId) ?? []), fileTimeToMs(host.procStart)])
+  }
+  return open
+}
+
+/** Windows file time, as Claude Code writes it, in epoch milliseconds. */
+export function fileTimeToMs(fileTime: string): number {
+  return Number(BigInt(fileTime) / BigInt(10_000)) - FILETIME_EPOCH_OFFSET_MS
+}
+
+/**
+ * The processes said to host these conversations, by pid — said, because the
+ * file can outlive the process: whether it is still the one that started at
+ * `procStart` is for the caller to check.
+ */
+export async function sessionHosts(
+  configDir: string,
+  sessionIds: ReadonlySet<string>,
+): Promise<Map<number, { sessionId: string; procStart: string }>> {
+  const hosts = new Map<number, { sessionId: string; procStart: string }>()
   const dir = join(configDir, 'sessions')
   let names: string[]
   try {
     names = await readdir(dir)
   } catch {
-    return new Map()
+    return hosts
   }
-
-  const hosts = new Map<number, { sessionId: string; procStart: string }>()
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     try {
@@ -44,16 +69,7 @@ export async function openSessions(
       // Being rewritten, or gone; the next check reads it again.
     }
   }
-  if (hosts.size === 0) return new Map()
-
-  const started = await startTimes([...hosts.keys()])
-  const open = new Map<string, number[]>()
-  for (const [pid, host] of hosts) {
-    if (started.get(pid) !== host.procStart) continue
-    const startedAt = Number(BigInt(host.procStart) / BigInt(10_000)) - FILETIME_EPOCH_OFFSET_MS
-    open.set(host.sessionId, [...(open.get(host.sessionId) ?? []), startedAt])
-  }
-  return open
+  return hosts
 }
 
 /** A Claude Code process saying it waits on the user, as its file in `sessions/` puts it. */

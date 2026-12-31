@@ -120,6 +120,27 @@ describe('parseClaudeSignals', () => {
     ])
   })
 
+  it('reads where a background command writes its output, from its own words only', () => {
+    const launched = (text: string) =>
+      parseClaudeSignals(
+        toolResult(
+          'toolu_bg',
+          { stdout: '', stderr: '', backgroundTaskId: 'bfh3nwqyg' },
+          { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bg', content: text }] } },
+        ),
+      )!.launched[0]!.output
+    const file = 'C:\\Users\\u u\\AppData\\Local\\Temp\\claude\\x\\tasks\\bfh3nwqyg.output'
+    expect(launched(`Command running in background with ID: bfh3nwqyg. Output is being written to: ${file}. You will be notified.`)).toBe(file)
+    expect(
+      launched(
+        `Command did not complete within its 35s timeout and was moved to the background (ID: bfh3nwqyg). Output is being written to: ${file}. It is running now.`,
+      ),
+    ).toBe(file)
+    // Another command's, or one over the network, is no file of this command's.
+    expect(launched(`Output is being written to: ${file.replace('bfh3nwqyg', 'bother123')}.`)).toBeUndefined()
+    expect(launched('Output is being written to: \\\\server\\share\\bfh3nwqyg.output.')).toBeUndefined()
+  })
+
   it('records a background agent and a workflow, with where their own transcripts are', () => {
     const agent = toolResult('toolu_agent', { status: 'async_launched', agentId: 'a59cc9b60f68a4239', isAsync: true })
     const workflow = toolResult('toolu_wf', { status: 'async_launched', taskId: 'w7g2x4bkf', runId: 'wf_438be20e-b48' })
@@ -303,7 +324,15 @@ describe('parseClaudeSignals', () => {
         'toolu_sub_bg',
         'Command running in background with ID: b8fhd0c0o. Output is being written to: C:\\Users\\u\\AppData\\Local\\Temp\\claude\\x\\tasks\\b8fhd0c0o.output. You will be notified when it completes.',
       )
-      expect(parseAgentWorkSignals(line)!.launched).toEqual([{ toolUseId: 'toolu_sub_bg', taskId: 'b8fhd0c0o', liveKey: null, ts: at }])
+      expect(parseAgentWorkSignals(line)!.launched).toEqual([
+        {
+          toolUseId: 'toolu_sub_bg',
+          taskId: 'b8fhd0c0o',
+          liveKey: null,
+          ts: at,
+          output: 'C:\\Users\\u\\AppData\\Local\\Temp\\claude\\x\\tasks\\b8fhd0c0o.output',
+        },
+      ])
     })
 
     it('records a monitor it started, alive while it reports events', () => {

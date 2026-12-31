@@ -12,6 +12,7 @@ import {
 import { FileWatchingSource, num, type FileSourceOptions } from './base.js'
 import { desktopLocalStorageDir, dismissedQuestionReader } from './claude-dismissals.js'
 import { openSessions, processStartTimes, waitingHosts, type ProcessStartTimes, type WaitingHost } from './claude-hosts.js'
+import { runningServices } from './claude-services.js'
 import { desktopSessionReader, desktopSessionsDir } from './claude-side-sessions.js'
 import type { Watcher } from './TokenSource.js'
 import { mergeSessionActivity } from './sessions.js'
@@ -145,6 +146,10 @@ export interface ClaudeSourceOptions extends FileSourceOptions {
   hostCheckIntervalMs?: number
   /** Which of these conversations have their Claude Code open, and since when. Tests. */
   openSessions?: (sessionIds: ReadonlySet<string>) => Promise<Map<string, number[]>>
+  /** How often to look for background commands to ask about. Tests. */
+  serviceCheckIntervalMs?: number
+  /** Whether background commands are services left running, by output file. Tests. */
+  runningServices?: (commands: ReadonlyMap<string, string[]>) => Promise<Map<string, boolean>>
   /** How often to look for sessions the conversations have started. Tests. */
   sideSessionCheckIntervalMs?: number
   /** The sessions each conversation has started, by transcript id. Tests. */
@@ -169,6 +174,13 @@ export interface ClaudeSourceOptions extends FileSourceOptions {
 
 const HOST_CHECK_INTERVAL_MS = 2 * 60_000
 
+/** Soon enough after a turn ends that a row about to be finished is not blue for long. */
+const SERVICE_CHECK_INTERVAL_MS = 5_000
+
+/** The longest a command goes before it is asked about again. Asking means a
+ *  process of its own, and what a command is rarely changes once it is under way. */
+const SERVICE_RECHECK_MAX_MS = 5 * 60_000
+
 /** Often enough to add little to the wait for the app to write the close to disk. */
 const DISMISSAL_CHECK_INTERVAL_MS = 2_000
 
@@ -184,7 +196,7 @@ const SIDE_SESSION_CHECK_INTERVAL_MS = 5_000
 
 /**
  * The longest a background command counts as out on its Claude Code being
- * open, from its launch. A training run takes hours; a server left running
+ * open, from its launch. A training run takes hours; one left hanging
  * would otherwise keep its row blue — which cannot be cleared — for days.
  */
 const COMMAND_OPEN_MAX_MS = 24 * 60 * 60_000
@@ -207,7 +219,7 @@ export class ClaudeSource extends FileWatchingSource {
   /** Background work started, per session, keyed by tool-use id. */
   private readonly launches = new Map<
     string,
-    Map<string, { taskId: string | null; liveKey: string | null; ts: number; owner?: string }>
+    Map<string, { taskId: string | null; liveKey: string | null; ts: number; output?: string; owner?: string }>
   >()
   /** Work stopped by hand, per session: by TaskStop, or reported killed. */
   private readonly stopNotices = new NoticeLog()
@@ -261,6 +273,15 @@ export class ClaudeSource extends FileWatchingSource {
   private readonly hostCheckIntervalMs: number
   private readonly findOpenSessions: (sessionIds: ReadonlySet<string>) => Promise<Map<string, number[]>>
   private hostCheckRunning = false
+  /**
+   * Whether each background command was a service when last asked, per session,
+   * by output file. A service never reports back, so its conversation waits on
+   * nothing; see checkServices. `doubted`: seen at work since, the once.
+   */
+  private readonly services = new Map<string, Map<string, { service: boolean; doubted: boolean; at: number }>>()
+  private readonly serviceCheckIntervalMs: number
+  private readonly findServices: NonNullable<ClaudeSourceOptions['runningServices']>
+  private serviceCheckRunning = false
   /** The sessions each conversation has started, by transcript id. */
   private sideSessionLinks = new Map<string, string[]>()
   private readonly sideSessionCheckIntervalMs: number
@@ -304,6 +325,8 @@ export class ClaudeSource extends FileWatchingSource {
     this.configDir = options.configDir ?? claudeConfigDir()
     this.hostCheckIntervalMs = options.hostCheckIntervalMs ?? HOST_CHECK_INTERVAL_MS
     this.findOpenSessions = options.openSessions ?? ((ids) => openSessions(this.configDir, ids))
+    this.serviceCheckIntervalMs = options.serviceCheckIntervalMs ?? SERVICE_CHECK_INTERVAL_MS
+    this.findServices = options.runningServices ?? ((commands) => runningServices(this.configDir, commands))
     this.sideSessionCheckIntervalMs = options.sideSessionCheckIntervalMs ?? SIDE_SESSION_CHECK_INTERVAL_MS
     // One reader for both, so each changed file is read once per look.
     const desktop = desktopSessionReader(desktopSessionsDir())
@@ -322,6 +345,8 @@ export class ClaudeSource extends FileWatchingSource {
     const watcher = await super.watch(onEvents)
     const timer = setInterval(() => void this.checkHosts(), this.hostCheckIntervalMs)
     timer.unref?.()
+    const serviceTimer = setInterval(() => void this.checkServices(), this.serviceCheckIntervalMs)
+    serviceTimer.unref?.()
     void this.checkSideSessions()
     const sideSessionTimer = setInterval(() => void this.checkSideSessions(), this.sideSessionCheckIntervalMs)
     sideSessionTimer.unref?.()
@@ -337,6 +362,7 @@ export class ClaudeSource extends FileWatchingSource {
     return {
       close: async () => {
         clearInterval(timer)
+        clearInterval(serviceTimer)
         clearInterval(sideSessionTimer)
         clearInterval(dismissalTimer)
         clearInterval(waitingTimer)
@@ -495,7 +521,7 @@ export class ClaudeSource extends FileWatchingSource {
     const now = Date.now()
     const wanted = new Set<string>()
     for (const sessionId of this.launches.keys()) {
-      for (const launch of this.outstanding(sessionId)) {
+      for (const launch of this.awaited(sessionId)) {
         const age = now - launch.ts
         if (launch.liveKey === null && age >= HOST_CHECK_AFTER_MS && age < COMMAND_OPEN_MAX_MS) wanted.add(sessionId)
       }
@@ -520,13 +546,62 @@ export class ClaudeSource extends FileWatchingSource {
   }
 
   /**
+   * Asks which background commands are services left running for the user, once
+   * the turn is over and they are all it could be waiting on. A new command is
+   * asked about soon and an old one seldom: a server just started has yet to open
+   * its port, while a job hours in will not turn into one.
+   *
+   * What is once found a service stays one until seen at work twice running. Rows
+   * turn blue again otherwise, and one the user cleared comes back, on a shell
+   * stirring for a moment or on Claude Code closing and nothing being left to see.
+   */
+  private async checkServices(): Promise<void> {
+    if (this.serviceCheckRunning) return
+    const now = Date.now()
+    const commands = new Map<string, string[]>()
+    let due = false
+    for (const sessionId of this.launches.keys()) {
+      if (this.sessions.get(sessionId)?.turnState !== 'finished') continue
+      const known = this.services.get(sessionId)
+      for (const launch of this.outstanding(sessionId)) {
+        const age = now - launch.ts
+        if (launch.output === undefined || age >= COMMAND_OPEN_MAX_MS) continue
+        commands.set(sessionId, [...(commands.get(sessionId) ?? []), launch.output])
+        const last = known?.get(launch.output)
+        const soon = 2 * this.serviceCheckIntervalMs
+        const wait = last?.doubted ? soon : Math.min(SERVICE_RECHECK_MAX_MS, Math.max(soon, age / 4))
+        if (now - (last?.at ?? -Infinity) >= wait) due = true
+      }
+    }
+    if (!due) return
+
+    this.serviceCheckRunning = true
+    try {
+      const found = await this.findServices(commands).catch(() => null)
+      for (const [sessionId, outputs] of commands) {
+        const known = this.services.get(sessionId)
+        const verdict = (output: string) => {
+          const { service, doubted } = known?.get(output) ?? { service: false, doubted: false }
+          const answer = found?.get(output)
+          // With no answer, what was known stands until it is time to ask again.
+          if (answer === undefined) return { service, doubted: false, at: now }
+          return { service: answer || (service && !doubted), doubted: service && !answer && !doubted, at: now }
+        }
+        this.services.set(sessionId, new Map(outputs.map((output) => [output, verdict(output)])))
+      }
+    } finally {
+      this.serviceCheckRunning = false
+    }
+  }
+
+  /**
    * Background work a session started and has not heard back from.
    *
    * A background agent that reported back counts again once its own background
    * work wakes it up, until it reports back once more: in between it is at work,
    * and the desktop app shows it so. Only its latest round, the one a wake belongs to.
    */
-  private outstanding(sessionId: string): Array<{ taskId: string | null; liveKey: string | null; ts: number }> {
+  private outstanding(sessionId: string): Array<{ taskId: string | null; liveKey: string | null; ts: number; output?: string }> {
     const settled = this.settled.get(sessionId)
     const reportedAt = (id: string | null) => (id === null ? -Infinity : (settled?.get(id) ?? -Infinity))
     const settledSince = (id: string | null, ts: number) => reportedAt(id) >= ts
@@ -594,11 +669,17 @@ export class ClaudeSource extends FileWatchingSource {
     return this.startedByProgram.has(sessionId) && this.knownToApp !== null && !this.knownToApp.has(sessionId)
   }
 
+  /** What of that will report back. A service left running never does. */
+  private awaited(sessionId: string): ReturnType<ClaudeSource['outstanding']> {
+    const services = this.services.get(sessionId)
+    return this.outstanding(sessionId).filter(({ output }) => output === undefined || services?.get(output)?.service !== true)
+  }
+
   /** When each piece of a session's outstanding background work was last seen at it. */
   private backgroundSeenAt(sessionId: string): number[] {
     const signs = this.lastSign.get(sessionId)
     const hostOpen = this.hostSeenOpen.get(sessionId)
-    return this.outstanding(sessionId).map((launch) => {
+    return this.awaited(sessionId).map((launch) => {
       const seen = Math.max(launch.ts, (launch.liveKey && signs?.get(launch.liveKey)) || 0)
       if (launch.liveKey !== null || hostOpen === undefined) return seen
       // Only the process that launched the command: one started since — Claude
@@ -719,8 +800,8 @@ export class ClaudeSource extends FileWatchingSource {
     if (signals.launched.length > 0) {
       let launched = this.launches.get(sessionId)
       if (!launched) this.launches.set(sessionId, (launched = new Map()))
-      for (const launch of signals.launched) {
-        launched.set(launch.toolUseId, { taskId: launch.taskId, liveKey: launch.liveKey, ts: launch.ts, ...(owner ? { owner } : {}) })
+      for (const { toolUseId, ...launch } of signals.launched) {
+        launched.set(toolUseId, { ...launch, ...(owner ? { owner } : {}) })
       }
     }
 
@@ -1162,6 +1243,8 @@ export interface ClaudeSignals {
      *  a background command, which writes none. */
     liveKey: string | null
     ts: number
+    /** Where a background command's output goes. */
+    output?: string
   }>
   /** Tool-use ids and task ids of background work that has reported back. */
   settled: string[]
@@ -1517,14 +1600,14 @@ function claudeSignalsOf(record: any): ClaudeSignals | null {
     signals.humanPrompt = isHumanPrompt(record)
     const content = record.message?.content
     if (Array.isArray(content)) {
-      const ids: string[] = content
-        .filter((block: any) => block?.type === 'tool_result' && typeof block.tool_use_id === 'string')
-        .map((block: any) => block.tool_use_id)
-      signals.answered.push(...ids)
+      const results = content.filter((block: any) => block?.type === 'tool_result' && typeof block.tool_use_id === 'string')
+      signals.answered.push(...results.map((block: any) => block.tool_use_id))
 
       const task = backgroundTaskOf(record.toolUseResult)
       if (task !== undefined && Number.isFinite(ts)) {
-        for (const toolUseId of ids) signals.launched.push({ toolUseId, ...task, ts })
+        for (const block of results) {
+          signals.launched.push({ toolUseId: block.tool_use_id, ...task, ts, ...outputOf(task, resultText(block.content)) })
+        }
       }
       // A task stopped by hand often writes no notification at all; the stop's
       // own result is the only record that it ended.
@@ -1645,7 +1728,9 @@ function agentWorkSignalsOf(record: any): AgentWorkSignals | null {
         if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string' || block.is_error === true) continue
         const text = resultText(block.content)
         const task = backgroundTaskOf(record.toolUseResult) ?? agentLaunchIn(text)
-        if (task !== undefined && Number.isFinite(ts)) signals.launched.push({ toolUseId: block.tool_use_id, ...task, ts })
+        if (task !== undefined && Number.isFinite(ts)) {
+          signals.launched.push({ toolUseId: block.tool_use_id, ...task, ts, ...outputOf(task, text) })
+        }
         const stopped = record.toolUseResult ?? stopIn(text)
         if (typeof stopped?.task_id === 'string' && typeof stopped.task_type === 'string') signals.settled.push(stopped.task_id)
       }
@@ -1659,6 +1744,14 @@ function agentWorkSignalsOf(record: any): AgentWorkSignals | null {
 
   const found = signals.launched.length + signals.settled.length + signals.progressed.length
   return found > 0 ? signals : null
+}
+
+/** The file a background command's output goes to, as its launch says. Only one
+ *  on this PC and named for the command: the text may quote anything. */
+function outputOf(task: { taskId: string | null; liveKey: string | null }, launch: string): { output?: string } {
+  if (task.liveKey !== null || task.taskId === null) return {}
+  const output = /Output is being written to: ([a-z]:\\[^\r\n]*?\.output)\b/i.exec(launch)?.[1]
+  return output?.endsWith(`\\${task.taskId}.output`) ? { output } : {}
 }
 
 /** A tool result's text, whether written as a string or as text blocks. */
